@@ -1,0 +1,6 @@
+{
+  "name": "Tri Thức Số",
+  "description": "Nền tảng học tập và giảng dạy tương tác từ lớp 1 đến lớp 12: lập trình trực quan, khảo thí, thử thách tri thức, lớp học tương tác và công cụ giáo viên.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
