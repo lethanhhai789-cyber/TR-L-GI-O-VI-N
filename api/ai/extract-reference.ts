@@ -53,6 +53,7 @@ function inferMimeType(file: UploadedFilePayload, cleanBase64: string): string {
   if (file.mimeType && SAFE_INLINE_MIMES.has(file.mimeType)) {
     return file.mimeType;
   }
+
   const lower = (file.name || '').toLowerCase();
   if (lower.endsWith('.pdf')) return 'application/pdf';
   if (lower.endsWith('.png')) return 'image/png';
@@ -66,7 +67,57 @@ function inferMimeType(file: UploadedFilePayload, cleanBase64: string): string {
     const mime = file.base64.slice(5, file.base64.indexOf(';')).trim();
     if (mime) return mime;
   }
+
   return cleanBase64 ? 'application/pdf' : 'text/plain';
+}
+
+function normalizeFiles(body: any): UploadedFilePayload[] {
+  const rawFiles = Array.isArray(body?.files)
+    ? body.files
+    : Array.isArray(body?.attachments)
+    ? body.attachments
+    : Array.isArray(body?.data?.files)
+    ? body.data.files
+    : body?.file
+    ? [body.file]
+    : body?.base64 || body?.dataUrl || body?.fileBase64 || body?.text || body?.content
+    ? [
+        {
+          name: body.fileName || body.name || 'document',
+          mimeType: body.mimeType || body.type || '',
+          textContent: body.text ?? body.content ?? '',
+          base64: body.base64 ?? body.dataUrl ?? body.fileBase64 ?? '',
+        },
+      ]
+    : [];
+
+  return rawFiles.map((f: any) => ({
+    name: f?.name || f?.fileName || 'tai-lieu.txt',
+    mimeType: f?.mimeType || f?.type || '',
+    textContent:
+      f?.textContent ?? f?.text ?? f?.content ?? f?.rawText ?? f?.dataText ?? '',
+    base64:
+      f?.base64 ?? f?.dataUrl ?? f?.fileBase64 ?? f?.base64Data ?? f?.data ?? '',
+  }));
+}
+
+function collectFallbackText(body: any): string {
+  const candidates = [
+    body?.referenceText,
+    body?.data?.referenceText,
+    body?.data?.text,
+    body?.text,
+    body?.content,
+    body?.rawText,
+    body?.prompt,
+    body?.notes,
+    body?.topicScope,
+  ];
+
+  return candidates
+    .filter((v: any) => typeof v === 'string' && v.trim())
+    .join('\n\n')
+    .trim();
 }
 
 async function callGemini(params: {
@@ -99,7 +150,9 @@ async function callGemini(params: {
 
   const data = await response.json();
   if (!response.ok) {
-    const err: any = new Error(data?.error?.message || `Gemini API error (${response.status})`);
+    const err: any = new Error(
+      data?.error?.message || `Gemini API error (${response.status})`
+    );
     err.status = response.status;
     err.details = data;
     throw err;
@@ -116,7 +169,9 @@ export default async function handler(req: any, res: any) {
   }
 
   if (req.method !== 'POST') {
-    return res.status(405).json({ ok: false, error: 'Method not allowed. Use POST.' });
+    return res
+      .status(405)
+      .json({ ok: false, error: 'Method not allowed. Use POST.' });
   }
 
   const apiKey = process.env.GEMINI_API_KEY;
@@ -128,23 +183,12 @@ export default async function handler(req: any, res: any) {
   }
 
   try {
-    const body = typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
+    const body =
+      typeof req.body === 'string' ? JSON.parse(req.body) : req.body || {};
     const mode: Mode = body.mode || 'extract';
     const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
-    const files: UploadedFilePayload[] = Array.isArray(body.files)
-      ? body.files
-      : body.base64 || body.text || body.content || body.fileBase64 || body.dataUrl
-      ? [
-          {
-            name: body.fileName || body.name || 'document',
-            mimeType: body.mimeType || body.type || '',
-            textContent: body.text || body.content || '',
-            base64: body.base64 || body.dataUrl || body.fileBase64 || '',
-          },
-        ]
-      : [];
-
+    const files = normalizeFiles(body);
     const parts: any[] = [];
     const fileLabels: string[] = [];
 
@@ -158,8 +202,8 @@ export default async function handler(req: any, res: any) {
         });
       }
 
-      const rawBase64 = file.base64 || '';
-      if (rawBase64) {
+      const rawBase64 = typeof file.base64 === 'string' ? file.base64 : '';
+      if (rawBase64.trim()) {
         const cleanBase64 = rawBase64.includes(',')
           ? rawBase64.split(',')[1]
           : rawBase64;
@@ -180,20 +224,20 @@ export default async function handler(req: any, res: any) {
             },
           });
         } else {
-          // Với tệp văn bản/bảng mã hóa base64, giải mã sang text an toàn
           const decodedText = Buffer.from(cleanBase64, 'base64').toString('utf8');
-          parts.push({
-            text: `[Tệp ${name} (${mimeType})]\n${decodedText.slice(0, 45000)}`,
-          });
+          if (decodedText.trim()) {
+            parts.push({
+              text: `[Tệp ${name} (${mimeType})]\n${decodedText.slice(0, 45000)}`,
+            });
+          }
         }
       }
     }
 
-    const referenceText =
-      typeof body.referenceText === 'string' ? body.referenceText.trim() : '';
-    if (referenceText) {
+    const fallbackText = collectFallbackText(body);
+    if (fallbackText) {
       parts.push({
-        text: `[Nội dung tham chiếu bổ sung]\n${referenceText.slice(0, 45000)}`,
+        text: `[Nội dung tham chiếu bổ sung]\n${fallbackText.slice(0, 45000)}`,
       });
     }
 
@@ -202,6 +246,8 @@ export default async function handler(req: any, res: any) {
         return res.status(400).json({
           ok: false,
           error: 'Chưa có tệp hoặc nội dung tham chiếu để trích xuất.',
+          receivedKeys: Object.keys(body || {}),
+          filesCount: files.length,
         });
       }
 
@@ -209,10 +255,12 @@ export default async function handler(req: any, res: any) {
         apiKey,
         model,
         systemInstruction:
-          'Bạn là trợ lý trích xuất học liệu THPT/THCS Việt Nam. Trích xuất đầy đủ đề mục, công thức, khái niệm, ví dụ/mã lệnh và yêu cầu cần đạt theo Markdown rõ ràng. Không suy diễn ngoài tài liệu.',
+          'Bạn là trợ lý trích xuất học liệu phổ thông Việt Nam. Trích xuất đầy đủ đề mục, công thức, khái niệm, ví dụ/mã lệnh và yêu cầu cần đạt theo Markdown rõ ràng. Không suy diễn ngoài tài liệu.',
         parts: [
           {
-            text: `Danh sách tệp: ${fileLabels.join(', ') || 'nhập tay'}. Hãy trích xuất sạch nội dung làm tư liệu soạn ma trận.`,
+            text: `Danh sách tệp: ${
+              fileLabels.join(', ') || 'nhập tay'
+            }. Hãy trích xuất sạch nội dung làm tư liệu soạn ma trận.`,
           },
           ...parts,
         ],
@@ -262,7 +310,6 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    // mode === 'generate-exam'
     const matrix = body.matrix || {};
     const examOptions = body.examOptions || {
       title: 'Đề kiểm tra',
