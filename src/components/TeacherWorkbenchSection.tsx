@@ -72,10 +72,68 @@ interface TeacherWorkbenchSectionProps {
   onNotify: (msg: string) => void;
 }
 
+const toSafeNumber = (value: unknown, fallback = 0): number => {
+  const num = Number(value);
+  return Number.isFinite(num) ? num : fallback;
+};
+
+const formatFixedSafe = (value: unknown, digits = 2, fallback = '0.00'): string => {
+  const num = Number(value);
+  return Number.isFinite(num) ? num.toFixed(digits) : fallback;
+};
+
 const mapCV7991LevelToBloom = (level: CV7991Level): BloomLevel => {
   if (level === 'Biết') return 'nhan_biet';
   if (level === 'Hiểu') return 'thong_hieu';
   return 'van_dung';
+};
+
+const ensureSafeCVConfig = (raw?: Partial<CV7991MatrixConfig> | null): CV7991MatrixConfig => {
+  const base = createDefaultCV7991Config(true);
+  const topics = Array.isArray(raw?.topics) && raw.topics.length > 0 ? raw.topics : base.topics;
+
+  return {
+    ...base,
+    ...raw,
+    schoolName: raw?.schoolName ?? base.schoolName,
+    departmentName: raw?.departmentName ?? base.departmentName,
+    schoolYear: raw?.schoolYear ?? base.schoolYear,
+    examCode: raw?.examCode ?? base.examCode,
+    subject: raw?.subject ?? base.subject,
+    grade: toSafeNumber(raw?.grade, base.grade),
+    examTitle: raw?.examTitle ?? base.examTitle,
+    durationMinutes: toSafeNumber(raw?.durationMinutes, base.durationMinutes),
+    enableMc: raw?.enableMc !== false,
+    enableTf: raw?.enableTf !== false,
+    useShortAnswer: Boolean(raw?.useShortAnswer),
+    enableEssay: raw?.enableEssay !== false,
+    pointsPerMc: toSafeNumber(raw?.pointsPerMc, base.pointsPerMc),
+    pointsPerTf: toSafeNumber(raw?.pointsPerTf, base.pointsPerTf),
+    pointsPerSa: toSafeNumber(raw?.pointsPerSa, base.pointsPerSa),
+    pointsPerEssay: toSafeNumber(raw?.pointsPerEssay, base.pointsPerEssay),
+    tfStatementsPerQuestion: toSafeNumber(raw?.tfStatementsPerQuestion, base.tfStatementsPerQuestion ?? 4),
+    topics: topics.map((row, idx) => ({
+      id: row?.id || `topic-${idx}`,
+      topic: row?.topic || `Chủ đề ${idx + 1}`,
+      unit: row?.unit || 'Đơn vị kiến thức',
+      outcomesBiet: row?.outcomesBiet || '',
+      outcomesHieu: row?.outcomesHieu || '',
+      outcomesVd: row?.outcomesVd || '',
+      competencyCode: row?.competencyCode || 'TD, GQVĐ',
+      mcBiet: toSafeNumber(row?.mcBiet, 0),
+      mcHieu: toSafeNumber(row?.mcHieu, 0),
+      mcVd: toSafeNumber(row?.mcVd, 0),
+      tfBiet: toSafeNumber(row?.tfBiet, 0),
+      tfHieu: toSafeNumber(row?.tfHieu, 0),
+      tfVd: toSafeNumber(row?.tfVd, 0),
+      saBiet: toSafeNumber(row?.saBiet, 0),
+      saHieu: toSafeNumber(row?.saHieu, 0),
+      saVd: toSafeNumber(row?.saVd, 0),
+      essayBiet: toSafeNumber(row?.essayBiet, 0),
+      essayHieu: toSafeNumber(row?.essayHieu, 0),
+      essayVd: toSafeNumber(row?.essayVd, 0),
+    })),
+  };
 };
 
 export function TeacherWorkbenchSection({
@@ -124,7 +182,7 @@ export function TeacherWorkbenchSection({
 
   // CV 7991 Matrix & Exam state
   const [cvConfig, setCvConfig] = useState<CV7991MatrixConfig>(() =>
-    createDefaultCV7991Config(true)
+    ensureSafeCVConfig(createDefaultCV7991Config(true))
   );
   const [cvScopeInput, setCvScopeInput] = useState('');
   const [cvReferenceText, setCvReferenceText] = useState('');
@@ -141,10 +199,12 @@ export function TeacherWorkbenchSection({
 
   // Open resources state
   const [resourceFilter, setResourceFilter] = useState('Tất cả');
-  const [previewResource, setPreviewResource] = useState<OpenResource>(OPEN_RESOURCES[0]);
+  const [previewResource, setPreviewResource] = useState<OpenResource | undefined>(
+    OPEN_RESOURCES[0]
+  );
 
   const baseQuestions: QuizQuestion[] = [
-    ...QUIZ_PACKS[1].questions,
+    ...(QUIZ_PACKS[1]?.questions ?? []),
     ...examItems.map((item) => ({
       id: item.id,
       prompt: item.prompt,
@@ -159,7 +219,29 @@ export function TeacherWorkbenchSection({
   const variants = generateExamVariants(baseQuestions, variantCodes);
   const activeVariant = variants[activeVariantIdx] ?? variants[0];
 
-  const cvSummary = summarizeCV7991Matrix(cvConfig);
+  const safeCvConfig = ensureSafeCVConfig(cvConfig);
+  const rawSummary = summarizeCV7991Matrix(safeCvConfig) as Partial<{
+    totalPoints: number;
+    counts: {
+      totalQuestions?: number;
+      mc?: number;
+      tf?: number;
+      sa?: number;
+      essay?: number;
+    };
+  }> | null;
+
+  const cvSummary = {
+    ...(rawSummary ?? {}),
+    totalPoints: toSafeNumber(rawSummary?.totalPoints, 0),
+    counts: {
+      totalQuestions: toSafeNumber(rawSummary?.counts?.totalQuestions, 0),
+      mc: toSafeNumber(rawSummary?.counts?.mc, 0),
+      tf: toSafeNumber(rawSummary?.counts?.tf, 0),
+      sa: toSafeNumber(rawSummary?.counts?.sa, 0),
+      essay: toSafeNumber(rawSummary?.counts?.essay, 0),
+    },
+  };
 
   const downloadDocFile = (filename: string, html: string) => {
     const blob = new Blob(['\ufeff', html], { type: 'application/msword' });
@@ -298,15 +380,19 @@ export function TeacherWorkbenchSection({
   };
 
   const updateTopicRow = (idx: number, patch: Partial<CV7991TopicRow>) => {
-    setCvConfig((prev) => ({
-      ...prev,
-      topics: prev.topics.map((row, rIdx) => (rIdx === idx ? { ...row, ...patch } : row)),
-    }));
+    setCvConfig((prev) => {
+      const safe = ensureSafeCVConfig(prev);
+      return {
+        ...safe,
+        topics: safe.topics.map((row, rIdx) => (rIdx === idx ? { ...row, ...patch } : row)),
+      };
+    });
   };
 
   const handleAddTopicRow = () => {
     setCvConfig((prev) => {
-      const nextNum = prev.topics.length + 1;
+      const safe = ensureSafeCVConfig(prev);
+      const nextNum = safe.topics.length + 1;
       const newRow: CV7991TopicRow = {
         id: `t-${Date.now()}`,
         topic: `Chủ đề ${nextNum}: Chủ đề mới`,
@@ -328,14 +414,15 @@ export function TeacherWorkbenchSection({
         essayHieu: 0,
         essayVd: 0,
       };
-      return { ...prev, topics: [...prev.topics, newRow] };
+      return { ...safe, topics: [...safe.topics, newRow] };
     });
   };
 
   const handleRemoveTopicRow = (idx: number) => {
     setCvConfig((prev) => {
-      if (prev.topics.length <= 1) return prev;
-      return { ...prev, topics: prev.topics.filter((_, i) => i !== idx) };
+      const safe = ensureSafeCVConfig(prev);
+      if (safe.topics.length <= 1) return safe;
+      return { ...safe, topics: safe.topics.filter((_, i) => i !== idx) };
     });
   };
 
@@ -380,20 +467,20 @@ export function TeacherWorkbenchSection({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          subject: cvConfig.subject,
-          grade: cvConfig.grade,
-          examTitle: cvConfig.examTitle,
-          durationMinutes: cvConfig.durationMinutes,
-          enableMc: cvConfig.enableMc !== false,
-          enableTf: cvConfig.enableTf !== false,
-          useShortAnswer: cvConfig.useShortAnswer,
-          enableEssay: cvConfig.enableEssay !== false,
-          pointsPerMc: cvConfig.pointsPerMc,
-          pointsPerTf: getEffectivePointsPerTf(cvConfig),
-          pointsPerSa: cvConfig.pointsPerSa,
-          pointsPerEssay: cvConfig.pointsPerEssay,
-          tfStatementsPerQuestion: cvConfig.tfStatementsPerQuestion ?? 4,
-          topics: cvConfig.topics,
+          subject: safeCvConfig.subject,
+          grade: safeCvConfig.grade,
+          examTitle: safeCvConfig.examTitle,
+          durationMinutes: safeCvConfig.durationMinutes,
+          enableMc: safeCvConfig.enableMc !== false,
+          enableTf: safeCvConfig.enableTf !== false,
+          useShortAnswer: safeCvConfig.useShortAnswer,
+          enableEssay: safeCvConfig.enableEssay !== false,
+          pointsPerMc: safeCvConfig.pointsPerMc,
+          pointsPerTf: getEffectivePointsPerTf(safeCvConfig),
+          pointsPerSa: safeCvConfig.pointsPerSa,
+          pointsPerEssay: safeCvConfig.pointsPerEssay,
+          tfStatementsPerQuestion: safeCvConfig.tfStatementsPerQuestion ?? 4,
+          topics: safeCvConfig.topics,
           ...refPayload,
         }),
       });
@@ -457,8 +544,8 @@ export function TeacherWorkbenchSection({
         const opts = q.options.slice(0, 4).map((o) => stripOptionPrefix(o));
         if (opts.length < 4 || opts.some((o) => !String(o).trim())) continue;
         await onSaveExamItem({
-          subject: cvConfig.subject,
-          grade: cvConfig.grade,
+          subject: safeCvConfig.subject,
+          grade: safeCvConfig.grade,
           level: mapCV7991LevelToBloom(q.level),
           prompt: stripQuestionPrefix(q.prompt),
           options: [opts[0], opts[1], opts[2], opts[3]],
@@ -481,9 +568,9 @@ export function TeacherWorkbenchSection({
       shortAnswer: [],
       essay: [],
     };
-    const html = buildCV7991WordHtml(cvConfig, cvSummary, pkg);
+    const html = buildCV7991WordHtml(safeCvConfig, cvSummary as never, pkg);
     downloadDocFile(
-      `bo-de-cv7991-${cvConfig.subject.toLowerCase().replace(/\s+/g, '-')}-lop-${cvConfig.grade}.doc`,
+      `bo-de-cv7991-${safeCvConfig.subject.toLowerCase().replace(/\s+/g, '-')}-lop-${safeCvConfig.grade}.doc`,
       html
     );
     onNotify(
@@ -580,7 +667,6 @@ export function TeacherWorkbenchSection({
         return;
       }
 
-      // Fallback cuối cùng cho .doc cũ: thử gọi endpoint trích xuất phía máy chủ nếu có
       if (lower.endsWith('.doc') || lower.endsWith('.docx')) {
         const res = await fetch('/api/ai/extract-reference', {
           method: 'POST',
@@ -603,7 +689,7 @@ export function TeacherWorkbenchSection({
         setCvReferenceText(clipped);
         setCvExtractedFileName(file.name);
         setCvReferenceFile({
-          name: file.name,
+          name: prepared.fileName,
           mimeType: prepared.mimeType,
           dataBase64: '',
           textContent: clipped,
@@ -638,10 +724,10 @@ export function TeacherWorkbenchSection({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          subject: cvConfig.subject,
-          grade: cvConfig.grade,
+          subject: safeCvConfig.subject,
+          grade: safeCvConfig.grade,
           scopeText: cvScopeInput,
-          useShortAnswer: cvConfig.useShortAnswer,
+          useShortAnswer: safeCvConfig.useShortAnswer,
           ...refPayload,
         }),
       });
@@ -653,25 +739,28 @@ export function TeacherWorkbenchSection({
         throw new Error(data.error || 'Không thể phân bổ ma trận từ Gemini AI.');
       }
       if (Array.isArray(data.topics) && data.topics.length > 0) {
-        setCvConfig((prev) => ({
-          ...prev,
-          topics: data.topics!.map((t, idx) => ({
-            ...t,
-            id: `ai-t-${Date.now()}-${idx}`,
-            mcBiet: prev.enableMc !== false ? Math.max(0, t.mcBiet || 0) : 0,
-            mcHieu: prev.enableMc !== false ? Math.max(0, t.mcHieu || 0) : 0,
-            mcVd: prev.enableMc !== false ? Math.max(0, t.mcVd || 0) : 0,
-            tfBiet: prev.enableTf !== false ? Math.max(0, t.tfBiet || 0) : 0,
-            tfHieu: prev.enableTf !== false ? Math.max(0, t.tfHieu || 0) : 0,
-            tfVd: prev.enableTf !== false ? Math.max(0, t.tfVd || 0) : 0,
-            saBiet: prev.useShortAnswer ? Math.max(0, t.saBiet || 0) : 0,
-            saHieu: prev.useShortAnswer ? Math.max(0, t.saHieu || 0) : 0,
-            saVd: prev.useShortAnswer ? Math.max(0, t.saVd || 0) : 0,
-            essayBiet: prev.enableEssay !== false ? Math.max(0, t.essayBiet || 0) : 0,
-            essayHieu: prev.enableEssay !== false ? Math.max(0, t.essayHieu || 0) : 0,
-            essayVd: prev.enableEssay !== false ? Math.max(0, t.essayVd || 0) : 0,
-          })),
-        }));
+        setCvConfig((prev) => {
+          const safe = ensureSafeCVConfig(prev);
+          return {
+            ...safe,
+            topics: data.topics!.map((t, idx) => ({
+              ...t,
+              id: `ai-t-${Date.now()}-${idx}`,
+              mcBiet: safe.enableMc !== false ? Math.max(0, toSafeNumber(t.mcBiet, 0)) : 0,
+              mcHieu: safe.enableMc !== false ? Math.max(0, toSafeNumber(t.mcHieu, 0)) : 0,
+              mcVd: safe.enableMc !== false ? Math.max(0, toSafeNumber(t.mcVd, 0)) : 0,
+              tfBiet: safe.enableTf !== false ? Math.max(0, toSafeNumber(t.tfBiet, 0)) : 0,
+              tfHieu: safe.enableTf !== false ? Math.max(0, toSafeNumber(t.tfHieu, 0)) : 0,
+              tfVd: safe.enableTf !== false ? Math.max(0, toSafeNumber(t.tfVd, 0)) : 0,
+              saBiet: safe.useShortAnswer ? Math.max(0, toSafeNumber(t.saBiet, 0)) : 0,
+              saHieu: safe.useShortAnswer ? Math.max(0, toSafeNumber(t.saHieu, 0)) : 0,
+              saVd: safe.useShortAnswer ? Math.max(0, toSafeNumber(t.saVd, 0)) : 0,
+              essayBiet: safe.enableEssay !== false ? Math.max(0, toSafeNumber(t.essayBiet, 0)) : 0,
+              essayHieu: safe.enableEssay !== false ? Math.max(0, toSafeNumber(t.essayHieu, 0)) : 0,
+              essayVd: safe.enableEssay !== false ? Math.max(0, toSafeNumber(t.essayVd, 0)) : 0,
+            })),
+          };
+        });
         onNotify('Gemini AI đã phân bổ chủ đề, yêu cầu cần đạt và ma trận điểm CV 7991.');
       }
     } catch (err) {
@@ -1204,14 +1293,14 @@ export function TeacherWorkbenchSection({
                   Soạn đề chuẩn Công văn 7991/BGDĐT-GDTrH
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Tổng: {cvSummary.counts.totalQuestions} câu · {cvSummary.totalPoints.toFixed(2)}/10 điểm
+                  Tổng: {cvSummary.counts.totalQuestions} câu · {formatFixedSafe(cvSummary.totalPoints, 2)}/10 điểm
                 </p>
               </div>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   onClick={() => {
-                    setCvConfig(createDefaultCV7991Config(true));
+                    setCvConfig(ensureSafeCVConfig(createDefaultCV7991Config(true)));
                     setCvExamPackage(null);
                     setAiExamError(null);
                     onNotify('Đã đặt lại khung ma trận mặc định.');
@@ -1237,7 +1326,7 @@ export function TeacherWorkbenchSection({
                 <span className="block text-xs font-semibold mb-1">Tên trường (tiêu đề Word)</span>
                 <input
                   type="text"
-                  value={cvConfig.schoolName}
+                  value={safeCvConfig.schoolName}
                   onChange={(e) => setCvConfig((p) => ({ ...p, schoolName: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm"
                 />
@@ -1246,7 +1335,7 @@ export function TeacherWorkbenchSection({
                 <span className="block text-xs font-semibold mb-1">Tổ chuyên môn</span>
                 <input
                   type="text"
-                  value={cvConfig.departmentName}
+                  value={safeCvConfig.departmentName}
                   onChange={(e) => setCvConfig((p) => ({ ...p, departmentName: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm"
                 />
@@ -1255,7 +1344,7 @@ export function TeacherWorkbenchSection({
                 <span className="block text-xs font-semibold mb-1">Năm học</span>
                 <input
                   type="text"
-                  value={cvConfig.schoolYear}
+                  value={safeCvConfig.schoolYear}
                   onChange={(e) => setCvConfig((p) => ({ ...p, schoolYear: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm"
                 />
@@ -1264,7 +1353,7 @@ export function TeacherWorkbenchSection({
                 <span className="block text-xs font-semibold mb-1">Mã đề</span>
                 <input
                   type="text"
-                  value={cvConfig.examCode}
+                  value={safeCvConfig.examCode}
                   onChange={(e) => setCvConfig((p) => ({ ...p, examCode: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm"
                 />
@@ -1273,7 +1362,7 @@ export function TeacherWorkbenchSection({
                 <span className="block text-xs font-semibold mb-1">Môn học</span>
                 <input
                   type="text"
-                  value={cvConfig.subject}
+                  value={safeCvConfig.subject}
                   onChange={(e) => setCvConfig((p) => ({ ...p, subject: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm"
                 />
@@ -1281,7 +1370,7 @@ export function TeacherWorkbenchSection({
               <label>
                 <span className="block text-xs font-semibold mb-1">Khối lớp</span>
                 <select
-                  value={cvConfig.grade}
+                  value={safeCvConfig.grade}
                   onChange={(e) => setCvConfig((p) => ({ ...p, grade: Number(e.target.value) }))}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm"
                 >
@@ -1296,7 +1385,7 @@ export function TeacherWorkbenchSection({
                 <span className="block text-xs font-semibold mb-1">Tên kỳ kiểm tra</span>
                 <input
                   type="text"
-                  value={cvConfig.examTitle}
+                  value={safeCvConfig.examTitle}
                   onChange={(e) => setCvConfig((p) => ({ ...p, examTitle: e.target.value }))}
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-sm"
                 />
@@ -1307,7 +1396,7 @@ export function TeacherWorkbenchSection({
                   type="number"
                   min={15}
                   max={180}
-                  value={cvConfig.durationMinutes}
+                  value={safeCvConfig.durationMinutes}
                   onChange={(e) =>
                     setCvConfig((p) => ({
                       ...p,
@@ -1320,9 +1409,9 @@ export function TeacherWorkbenchSection({
             </div>
 
             <CV7991LayoutAndScoringPanel
-              config={cvConfig}
-              summary={cvSummary}
-              onChangeConfig={(patch) => setCvConfig((prev) => ({ ...prev, ...patch }))}
+              config={safeCvConfig}
+              summary={cvSummary as never}
+              onChangeConfig={(patch) => setCvConfig((prev) => ensureSafeCVConfig({ ...prev, ...patch }))}
               onNormalizeTfRubric={() =>
                 setCvConfig((prev) => ({
                   ...prev,
@@ -1458,7 +1547,7 @@ export function TeacherWorkbenchSection({
                     </tr>
                   </thead>
                   <tbody>
-                    {cvConfig.topics.map((row, idx) => (
+                    {safeCvConfig.topics.map((row, idx) => (
                       <tr key={row.id} className="border-b border-slate-100 dark:border-slate-800">
                         <td className="p-2 space-y-1">
                           <input
